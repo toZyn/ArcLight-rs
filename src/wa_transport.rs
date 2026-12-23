@@ -7,6 +7,7 @@ use bugleys::utils::reconnect::{ReconnectContext, ReconnectInitiator, default_re
 use bugleys::utils::use_multi_file_auth_state::MultiFileAuthState;
 use qrcode::{QrCode, render::unicode};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
@@ -178,13 +179,26 @@ pub async fn run_live_session(
         let mut requested_code = false;
         let mut notify_sent = false;
         let should_reconnect: Option<u64>;
+        let signal_dirty = Arc::new(AtomicBool::new(false));
+        let mut flush_tick = tokio::time::interval(Duration::from_secs(30));
+        flush_tick.tick().await; // consume immediate first tick
 
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {
                     println!("\nCerrando conexión (SIGINT)...");
+                    let _ = auth.save_signal_state(&sock.export_signal_state().await).await;
                     sock.end(Some(DisconnectReason::ConnectionClosed)).await;
                     return Ok(());
+                }
+                _ = flush_tick.tick() => {
+                    if signal_dirty.swap(false, Ordering::Relaxed) {
+                        let sock_s = Arc::clone(&sock);
+                        let auth_s = auth.clone();
+                        tokio::spawn(async move {
+                            let _ = auth_s.save_signal_state(&sock_s.export_signal_state().await).await;
+                        });
+                    }
                 }
                 ev = rx.recv() => {
                     let Ok(event) = ev else {
@@ -196,7 +210,7 @@ pub async fn run_live_session(
                             let latest = sock.creds.lock().await.clone();
                             *auth.creds.lock().await = latest;
                             let _ = auth.save_creds().await;
-                            let _ = auth.save_signal_state(&sock.export_signal_state().await).await;
+                            signal_dirty.store(true, Ordering::Relaxed);
                         }
                         BaileysEvent::ConnectionUpdate(update) => {
                             if let Some(ref qr) = update.qr {
@@ -315,7 +329,7 @@ pub async fn run_live_session(
                             }
                         }
                         BaileysEvent::MessagesUpsert { messages, event_type } => {
-                            let _ = auth.save_signal_state(&sock.export_signal_state().await).await;
+                            signal_dirty.store(true, Ordering::Relaxed);
                             debug!("[EV] MessagesUpsert type={event_type} count={}", messages.len());
                             if event_type != "notify" {
                                 continue;
