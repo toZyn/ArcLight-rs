@@ -1,0 +1,15 @@
+pub mod bot;
+pub mod call_agent;
+pub mod canvas_engine;
+pub mod commands;
+pub mod config;
+pub mod console;
+pub mod db;
+pub mod handler;
+pub mod media;
+pub mod menu_horario;
+pub mod moderation;
+pub mod personalities;
+pub mod serializer;
+pub mod subbots;
+pub mod utils;

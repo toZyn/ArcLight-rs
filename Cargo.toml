@@ -1,0 +1,59 @@
+[package]
+name = "arclight-rs"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+description = "ArcLight — Native Rust WhatsApp Multi-Device Bot migrated from Tiny-Orca/Arc-Light"
+license = "MIT"
+
+[lib]
+name = "arclight_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arclight-rs"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+aes = "0.8"
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+bugleys = { git = "https://github.com/naut21/bugleys-rs.git", branch = "main" }
+cbc = { version = "0.1", features = ["alloc"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+crc32fast = "1"
+dashmap = "6"
+dotenvy = "0.15"
+flate2 = "1"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+lru = "0.12"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream", "gzip", "brotli", "deflate"] }
+resvg = "0.44"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = "0.33"
+tiny-skia = "0.11"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+urlencoding = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
