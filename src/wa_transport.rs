@@ -8,7 +8,7 @@ use bugleys::utils::use_multi_file_auth_state::MultiFileAuthState;
 use qrcode::{QrCode, render::unicode};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::bot::{BotClient, IncomingRaw, LiveWhatsAppBot, ParticipantUpdate, QuotedRaw};
 use crate::db::DatabaseManager;
@@ -266,27 +266,34 @@ pub async fn run_live_session(
                         }
                         BaileysEvent::MessagesUpsert { messages, event_type } => {
                             let _ = auth.save_signal_state(&sock.export_signal_state().await).await;
+                            debug!("[EV] MessagesUpsert type={event_type} count={}", messages.len());
                             if event_type != "notify" {
                                 continue;
                             }
                             for msg_val in messages {
-                                if let Some(raw) = parse_web_message(msg_val) {
-                                    info!(
-                                        "[MSG] chat={} sender={} from_me={} body={:?}",
-                                        raw.chat, raw.sender, raw.from_me, raw.body
-                                    );
-                                    if utils::is_own_bot_id(&raw.id) {
-                                        continue;
-                                    }
-                                    live_bot.inc_in();
-                                    let h = Arc::clone(&handler);
-                                    let b: Arc<dyn BotClient> =
-                                        Arc::clone(&live_bot) as Arc<dyn BotClient>;
-                                    tokio::spawn(async move {
-                                        if let Err(e) = h.handle_message(b, raw).await {
-                                            error!("[Handler Error] {e:#}");
+                                debug!("[RAW MSG] {msg_val}");
+                                match parse_web_message(msg_val.clone()) {
+                                    Some(raw) => {
+                                        info!(
+                                            "[MSG] id={} chat={} sender={} from_me={} type={} body={:?}",
+                                            raw.id, raw.chat, raw.sender, raw.from_me, raw.msg_type, raw.body
+                                        );
+                                        if utils::is_own_bot_id(&raw.id) {
+                                            continue;
                                         }
-                                    });
+                                        live_bot.inc_in();
+                                        let h = Arc::clone(&handler);
+                                        let b: Arc<dyn BotClient> =
+                                            Arc::clone(&live_bot) as Arc<dyn BotClient>;
+                                        tokio::spawn(async move {
+                                            if let Err(e) = h.handle_message(b, raw).await {
+                                                error!("[Handler Error] {e:#}");
+                                            }
+                                        });
+                                    }
+                                    None => {
+                                        warn!("[MSG] No se pudo parsear WebMessageInfo: {msg_val}");
+                                    }
                                 }
                             }
                         }
@@ -313,7 +320,9 @@ pub async fn run_live_session(
                                 }
                             }
                         }
-                        _ => {}
+                        other => {
+                            debug!("[EV] {other:?}");
+                        }
                     }
                 }
             }
