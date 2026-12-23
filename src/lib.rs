@@ -13,3 +13,4 @@ pub mod personalities;
 pub mod serializer;
 pub mod subbots;
 pub mod utils;
+pub mod wa_transport;

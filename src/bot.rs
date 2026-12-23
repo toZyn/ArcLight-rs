@@ -1,6 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use bugleys::socket::messages_send::{build_receipt_node, build_relay_message_stanza};
+use bugleys::proto;
+use bugleys::socket::messages_send::build_receipt_node;
 use bugleys::wa_binary::{BinaryNode, BinaryNodeContent};
 use bugleys::{
     GroupParticipantAction as BugleysParticipantAction, GroupSetting as BugleysGroupSetting,
@@ -384,60 +385,173 @@ impl BotClient for LiveWhatsAppBot {
         msg: OutgoingMessage,
         quoted_id: Option<&str>,
     ) -> Result<SentMessage> {
-        let msg_id = utils::generate_bot_id();
-        let (msg_type, payload_bytes) = match msg {
+        let sent_id = match msg {
             OutgoingMessage::Text { text, mentions } => {
-                let json = serde_json::json!({
-                    "text": text,
-                    "mentions": mentions,
-                    "quoted": quoted_id,
-                });
-                ("text", serde_json::to_vec(&json)?)
+                if mentions.is_empty() && quoted_id.is_none() {
+                    self.sock
+                        .send_text(chat, &text)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                } else {
+                    let proto_msg = proto::Message {
+                        extended_text_message: Some(proto::ExtendedTextMessage {
+                            text: Some(text),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                    self.sock
+                        .send_message(chat, proto_msg)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                }
             }
             OutgoingMessage::Image {
                 bytes,
                 caption,
                 mimetype,
-                mentions,
+                ..
             } => {
-                let _ = (caption, mimetype, mentions);
-                ("media", bytes)
+                let up = self
+                    .sock
+                    .upload_media(&bytes, "image")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let proto_msg = proto::Message {
+                    image_message: Some(proto::ImageMessage {
+                        url: Some(up.url),
+                        direct_path: Some(up.direct_path),
+                        media_key: Some(up.media_key),
+                        file_sha256: Some(up.file_sha256),
+                        file_enc_sha256: Some(up.file_enc_sha256),
+                        file_length: Some(up.file_length as u64),
+                        mimetype: Some(mimetype),
+                        caption,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::Video {
                 bytes,
                 caption,
                 gif_playback,
-                mentions,
+                ..
             } => {
-                let _ = (caption, gif_playback, mentions);
-                ("media", bytes)
+                let up = self
+                    .sock
+                    .upload_media(&bytes, "video")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let proto_msg = proto::Message {
+                    video_message: Some(proto::VideoMessage {
+                        url: Some(up.url),
+                        direct_path: Some(up.direct_path),
+                        media_key: Some(up.media_key),
+                        file_sha256: Some(up.file_sha256),
+                        file_enc_sha256: Some(up.file_enc_sha256),
+                        file_length: Some(up.file_length as u64),
+                        mimetype: Some("video/mp4".to_string()),
+                        caption,
+                        gif_playback: Some(gif_playback),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::Audio {
                 bytes,
                 mimetype,
                 ptt,
-                mentions,
+                ..
             } => {
-                let _ = (mimetype, ptt, mentions);
-                ("media", bytes)
+                let up = self
+                    .sock
+                    .upload_media(&bytes, "audio")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let proto_msg = proto::Message {
+                    audio_message: Some(proto::AudioMessage {
+                        url: Some(up.url),
+                        direct_path: Some(up.direct_path),
+                        media_key: Some(up.media_key),
+                        file_sha256: Some(up.file_sha256),
+                        file_enc_sha256: Some(up.file_enc_sha256),
+                        file_length: Some(up.file_length as u64),
+                        mimetype: Some(mimetype),
+                        ptt: Some(ptt),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
-            OutgoingMessage::Sticker {
-                bytes,
-                is_animated,
-                mentions,
-            } => {
-                let _ = (is_animated, mentions);
-                ("media", bytes)
+            OutgoingMessage::Sticker { bytes, .. } => {
+                let up = self
+                    .sock
+                    .upload_media(&bytes, "sticker")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let proto_msg = proto::Message {
+                    image_message: Some(proto::ImageMessage {
+                        url: Some(up.url),
+                        direct_path: Some(up.direct_path),
+                        media_key: Some(up.media_key),
+                        file_sha256: Some(up.file_sha256),
+                        file_enc_sha256: Some(up.file_enc_sha256),
+                        file_length: Some(up.file_length as u64),
+                        mimetype: Some("image/webp".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::Document {
                 bytes,
                 filename,
                 mimetype,
                 caption,
-                mentions,
+                ..
             } => {
-                let _ = (filename, mimetype, caption, mentions);
-                ("media", bytes)
+                let up = self
+                    .sock
+                    .upload_media(&bytes, "document")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let proto_msg = proto::Message {
+                    document_message: Some(proto::DocumentMessage {
+                        url: Some(up.url),
+                        direct_path: Some(up.direct_path),
+                        media_key: Some(up.media_key),
+                        file_sha256: Some(up.file_sha256),
+                        file_enc_sha256: Some(up.file_enc_sha256),
+                        file_length: Some(up.file_length as u64),
+                        mimetype: Some(mimetype),
+                        file_name: Some(filename),
+                        caption,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::React {
                 emoji,
@@ -445,27 +559,46 @@ impl BotClient for LiveWhatsAppBot {
                 target_sender,
                 from_me,
             } => {
-                let json = serde_json::json!({
-                    "reaction": {
-                        "text": emoji,
-                        "key": { "id": target_id, "participant": target_sender, "fromMe": from_me }
-                    }
-                });
-                ("reaction", serde_json::to_vec(&json)?)
+                let proto_msg = proto::Message {
+                    reaction_message: Some(proto::ReactionMessage {
+                        key: Some(proto::ProtoMessageKey {
+                            remote_jid: Some(chat.to_string()),
+                            from_me: Some(from_me),
+                            id: Some(target_id),
+                            participant: target_sender,
+                        }),
+                        text: Some(emoji),
+                        sender_timestamp_ms: Some(chrono::Utc::now().timestamp_millis() as u64),
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::Delete {
                 target_id,
                 target_sender,
                 from_me,
             } => {
-                let json = serde_json::json!({
-                    "revoke": {
-                        "id": target_id,
-                        "participant": target_sender,
-                        "fromMe": from_me
-                    }
-                });
-                ("protocol", serde_json::to_vec(&json)?)
+                let proto_msg = proto::Message {
+                    protocol_message: Some(proto::ProtocolMessage {
+                        key: Some(proto::ProtoMessageKey {
+                            remote_jid: Some(chat.to_string()),
+                            from_me: Some(from_me),
+                            id: Some(target_id),
+                            participant: target_sender,
+                        }),
+                        msg_type: Some(0), // REVOKE
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                self.sock
+                    .send_message(chat, proto_msg)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
             }
             OutgoingMessage::Interactive {
                 header_image,
@@ -474,18 +607,46 @@ impl BotClient for LiveWhatsAppBot {
                 buttons,
                 mentions,
             } => {
-                let json = serde_json::json!({
-                    "body": body,
-                    "footer": footer,
-                    "buttons": buttons,
-                    "mentions": mentions,
-                    "hasImage": header_image.is_some(),
-                });
-                ("text", serde_json::to_vec(&json)?)
+                let mut full_text = body;
+                let links: Vec<String> = buttons
+                    .iter()
+                    .filter_map(|b| b.url.as_ref().map(|u| format!("• {}: {u}", b.text)))
+                    .collect();
+                if !links.is_empty() {
+                    full_text.push_str("\n\n");
+                    full_text.push_str(&links.join("\n"));
+                }
+                if let Some(f) = footer {
+                    full_text.push_str(&format!("\n\n_{f}_"));
+                }
+                if let Some(bytes) = header_image {
+                    return self
+                        .send(
+                            chat,
+                            OutgoingMessage::Image {
+                                bytes,
+                                caption: Some(full_text),
+                                mimetype: "image/jpeg".to_string(),
+                                mentions,
+                            },
+                            quoted_id,
+                        )
+                        .await;
+                }
+                return self
+                    .send(
+                        chat,
+                        OutgoingMessage::Text {
+                            text: full_text,
+                            mentions,
+                        },
+                        quoted_id,
+                    )
+                    .await;
             }
             OutgoingMessage::Album { items } => {
                 let mut last = SentMessage {
-                    id: msg_id.clone(),
+                    id: utils::generate_bot_id(),
                     chat: chat.to_string(),
                 };
                 for (bytes, is_video, caption) in items {
@@ -510,26 +671,9 @@ impl BotClient for LiveWhatsAppBot {
             }
         };
 
-        let mut enc_node = BinaryNode::new("enc");
-        enc_node.attrs.insert("v".to_string(), "2".to_string());
-        enc_node.attrs.insert(
-            "type".to_string(),
-            if chat.ends_with("@g.us") {
-                "skmsg".to_string()
-            } else {
-                "msg".to_string()
-            },
-        );
-        enc_node.content = Some(BinaryNodeContent::Bytes(payload_bytes));
-
-        let stanza = build_relay_message_stanza(chat, &msg_id, msg_type, vec![enc_node]);
-        self.sock
-            .send_node(&stanza)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
         self.messages_out.fetch_add(1, Ordering::Relaxed);
         Ok(SentMessage {
-            id: msg_id,
+            id: sent_id,
             chat: chat.to_string(),
         })
     }
