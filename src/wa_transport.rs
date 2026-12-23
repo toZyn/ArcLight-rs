@@ -2,7 +2,7 @@ use anyhow::Result;
 use bugleys::defaults::ConnectionConfig;
 use bugleys::proto::{Message, WebMessageInfo};
 use bugleys::socket::make_wa_socket;
-use bugleys::types::{BaileysEvent, DisconnectReason};
+use bugleys::types::{BaileysEvent, DisconnectReason, WAPresence};
 use bugleys::utils::reconnect::{ReconnectContext, ReconnectInitiator, default_reconnect_policy};
 use bugleys::utils::use_multi_file_auth_state::MultiFileAuthState;
 use qrcode::{QrCode, render::unicode};
@@ -230,6 +230,20 @@ pub async fn run_live_session(
                                 if let Err(err) = sock.send_passive_iq("active").await {
                                     warn!("[Socket] send_passive_iq(active): {err}");
                                 }
+                                let needs_prekeys = sock.creds.lock().await.next_pre_key_id <= 1;
+                                if needs_prekeys {
+                                    match sock.upload_pre_keys(30).await {
+                                        Ok(keys) => {
+                                            info!("[PreKeys] Subidas {} pre-keys al servidor", keys.len());
+                                            let latest = sock.creds.lock().await.clone();
+                                            *auth.creds.lock().await = latest;
+                                            let _ = auth.save_creds().await;
+                                            let _ = auth.save_signal_state(&sock.export_signal_state().await).await;
+                                        }
+                                        Err(err) => warn!("[PreKeys] Error subiendo pre-keys: {err}"),
+                                    }
+                                }
+                                let _ = sock.send_presence_update(WAPresence::Available, None).await;
                             }
                             if update.connection.as_deref() == Some("close") {
                                 let status = update.status_code;
@@ -257,6 +271,10 @@ pub async fn run_live_session(
                             }
                             for msg_val in messages {
                                 if let Some(raw) = parse_web_message(msg_val) {
+                                    info!(
+                                        "[MSG] chat={} sender={} from_me={} body={:?}",
+                                        raw.chat, raw.sender, raw.from_me, raw.body
+                                    );
                                     if utils::is_own_bot_id(&raw.id) {
                                         continue;
                                     }
