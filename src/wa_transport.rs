@@ -1,5 +1,6 @@
 use anyhow::Result;
 use bugleys::defaults::ConnectionConfig;
+use bugleys::proto::{Message, WebMessageInfo};
 use bugleys::socket::make_wa_socket;
 use bugleys::types::{BaileysEvent, DisconnectReason};
 use bugleys::utils::reconnect::{ReconnectContext, ReconnectInitiator, default_reconnect_policy};
@@ -13,6 +14,7 @@ use crate::bot::{BotClient, IncomingRaw, LiveWhatsAppBot, ParticipantUpdate, Quo
 use crate::db::DatabaseManager;
 use crate::handler::CommandHandler;
 use crate::subbots::SubbotManager;
+use crate::utils;
 
 fn print_qr_terminal(qr_data: &str) {
     if let Ok(code) = QrCode::new(qr_data.as_bytes()) {
@@ -28,110 +30,90 @@ fn print_qr_terminal(qr_data: &str) {
     }
 }
 
-fn parse_incoming_json(val: &serde_json::Value) -> Option<IncomingRaw> {
-    let key = val.get("key")?;
-    let chat = key.get("remoteJid").and_then(|v| v.as_str())?.to_string();
+fn msg_type_of(msg: &Message) -> &'static str {
+    if msg.conversation.is_some() {
+        "conversation"
+    } else if msg.extended_text_message.is_some() {
+        "extendedTextMessage"
+    } else if msg.image_message.is_some() {
+        "imageMessage"
+    } else if msg.video_message.is_some() {
+        "videoMessage"
+    } else if msg.audio_message.is_some() {
+        "audioMessage"
+    } else if msg.document_message.is_some() {
+        "documentMessage"
+    } else if msg.reaction_message.is_some() {
+        "reactionMessage"
+    } else if msg.protocol_message.is_some() {
+        "protocolMessage"
+    } else {
+        "unknown"
+    }
+}
+
+fn parse_web_message(val: serde_json::Value) -> Option<IncomingRaw> {
+    let web: WebMessageInfo = serde_json::from_value(val).ok()?;
+    let chat = web.key.remote_jid.clone()?;
     if chat == "status@broadcast" || chat.ends_with("@newsletter") {
         return None;
     }
-    let id = key
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let from_me = key.get("fromMe").and_then(|v| v.as_bool()).unwrap_or(false);
-    let sender = key
-        .get("participant")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&chat)
-        .to_string();
-    let sender_alt = key
-        .get("participantAlt")
-        .or_else(|| key.get("remoteJidAlt"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let push_name = val
-        .get("pushName")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Usuario")
-        .to_string();
+    let raw_msg = web.message?;
+    let msg = raw_msg.normalize();
+    let msg_type = msg_type_of(msg).to_string();
+    let body = msg.extract_text().unwrap_or_default().to_string();
 
-    let msg = val.get("message")?;
-    let body = msg
-        .get("conversation")
-        .or_else(|| msg.pointer("/extendedTextMessage/text"))
-        .or_else(|| msg.pointer("/imageMessage/caption"))
-        .or_else(|| msg.pointer("/videoMessage/caption"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let id = web.key.id.clone().unwrap_or_default();
+    let from_me = web.key.from_me.unwrap_or(false);
+    let sender = web
+        .key
+        .participant
+        .clone()
+        .or(web.participant)
+        .unwrap_or_else(|| chat.clone());
+    let push_name = web.push_name.unwrap_or_else(|| "Usuario".to_string());
 
-    let msg_type = msg
-        .as_object()
-        .and_then(|o| o.keys().next())
-        .cloned()
-        .unwrap_or_else(|| "conversation".to_string());
-
-    let mentioned_jid: Vec<String> = msg
-        .pointer("/extendedTextMessage/contextInfo/mentionedJid")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let reaction_emoji = msg
-        .pointer("/reactionMessage/text")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let reaction_target_id = msg
-        .pointer("/reactionMessage/key/id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-
-    let quoted = msg
-        .pointer("/extendedTextMessage/contextInfo/quotedMessage")
-        .map(|qm| {
-            let q_body = qm
-                .get("conversation")
-                .or_else(|| qm.pointer("/extendedTextMessage/text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            QuotedRaw {
-                id: msg
-                    .pointer("/extendedTextMessage/contextInfo/stanzaId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                sender: msg
-                    .pointer("/extendedTextMessage/contextInfo/participant")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                sender_lid: None,
-                msg_type: "conversation".to_string(),
-                body: q_body,
-                mentioned_jid: Vec::new(),
-                media_bytes: None,
-                mimetype: None,
-                is_group_status: false,
-                seconds: None,
-            }
+    let ctx_info = msg
+        .extended_text_message
+        .as_ref()
+        .and_then(|e| e.context_info.as_deref())
+        .or_else(|| {
+            msg.image_message
+                .as_ref()
+                .and_then(|i| i.context_info.as_deref())
         });
 
-    let has_bot_ui_payload = msg.get("buttonsMessage").is_some()
-        || msg.get("listMessage").is_some()
-        || msg.get("templateMessage").is_some()
-        || msg.get("interactiveMessage").is_some();
+    let mentioned_jid = ctx_info
+        .map(|ci| ci.mentioned_jid.clone())
+        .unwrap_or_default();
+
+    let quoted = ctx_info.and_then(|ci| {
+        let qm = ci.quoted_message.as_deref()?;
+        let q_norm = qm.normalize();
+        Some(QuotedRaw {
+            id: ci.stanza_id.clone().unwrap_or_default(),
+            sender: ci.participant.clone().unwrap_or_default(),
+            sender_lid: None,
+            msg_type: msg_type_of(q_norm).to_string(),
+            body: q_norm.extract_text().unwrap_or_default().to_string(),
+            mentioned_jid: Vec::new(),
+            media_bytes: None,
+            mimetype: None,
+            is_group_status: false,
+            seconds: None,
+        })
+    });
+
+    let (reaction_emoji, reaction_target_id) = match msg.reaction_message.as_ref() {
+        Some(r) => (r.text.clone(), r.key.as_ref().and_then(|k| k.id.clone())),
+        None => (None, None),
+    };
 
     Some(IncomingRaw {
         id,
         chat,
         sender,
-        sender_alt,
+        sender_alt: None,
         from_me,
         push_name,
         msg_type,
@@ -142,17 +124,13 @@ fn parse_incoming_json(val: &serde_json::Value) -> Option<IncomingRaw> {
         reaction_emoji,
         reaction_target_id,
         quoted,
-        is_group_status: msg.get("groupStatusMessage").is_some()
-            || msg.get("groupStatusMessageV2").is_some(),
-        has_bot_ui_payload,
-        forwarding_score: msg
-            .pointer("/extendedTextMessage/contextInfo/forwardingScore")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
+        is_group_status: false,
+        has_bot_ui_payload: false,
+        forwarding_score: 0,
         seconds: None,
-        timestamp: val
-            .get("messageTimestamp")
-            .and_then(|v| v.as_i64())
+        timestamp: web
+            .message_timestamp
+            .map(|t| t as i64)
             .unwrap_or_else(|| chrono::Utc::now().timestamp()),
     })
 }
@@ -278,8 +256,8 @@ pub async fn run_live_session(
                                 continue;
                             }
                             for msg_val in messages {
-                                if let Some(raw) = parse_incoming_json(&msg_val) {
-                                    if raw.from_me {
+                                if let Some(raw) = parse_web_message(msg_val) {
+                                    if utils::is_own_bot_id(&raw.id) {
                                         continue;
                                     }
                                     live_bot.inc_in();
