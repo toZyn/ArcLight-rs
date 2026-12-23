@@ -176,6 +176,7 @@ pub async fn run_live_session(
         }
 
         let mut requested_code = false;
+        let mut notify_sent = false;
         let should_reconnect: Option<u64>;
 
         loop {
@@ -244,6 +245,55 @@ pub async fn run_live_session(
                                     }
                                 }
                                 let _ = sock.send_presence_update(WAPresence::Available, None).await;
+                                if !notify_sent
+                                    && let (Ok(target_spec), Ok(notify_text)) = (
+                                        std::env::var("ARCLIGHT_NOTIFY_GROUP"),
+                                        std::env::var("ARCLIGHT_NOTIFY_TEXT"),
+                                    )
+                                    && !target_spec.trim().is_empty()
+                                    && !notify_text.trim().is_empty()
+                                {
+                                    notify_sent = true;
+                                    let sock_n = Arc::clone(&sock);
+                                    tokio::spawn(async move {
+                                        match sock_n.group_fetch_all_participating().await {
+                                            Ok(groups) => {
+                                                let spec_l = target_spec.trim().to_lowercase();
+                                                for g in groups.values() {
+                                                    info!("[Group] {} => {:?}", g.id, g.subject);
+                                                }
+                                                let chosen = groups
+                                                    .values()
+                                                    .find(|g| {
+                                                        g.id == target_spec.trim()
+                                                            || g.subject.trim().to_lowercase() == spec_l
+                                                            || g.subject.trim().to_lowercase() == format!("grupo {spec_l}")
+                                                    })
+                                                    .or_else(|| {
+                                                        groups.values().find(|g| {
+                                                            g.subject.to_lowercase().contains(&spec_l)
+                                                        })
+                                                    })
+                                                    .or_else(|| {
+                                                        spec_l
+                                                            .parse::<usize>()
+                                                            .ok()
+                                                            .and_then(|idx| idx.checked_sub(1))
+                                                            .and_then(|i| groups.values().nth(i))
+                                                    });
+                                                if let Some(g) = chosen {
+                                                    match sock_n.send_text(&g.id, notify_text.trim()).await {
+                                                        Ok(mid) => info!("[Notify] Enviado a '{}' ({}) id={mid}", g.subject, g.id),
+                                                        Err(e) => error!("[Notify] Error enviando a '{}' ({}): {e}", g.subject, g.id),
+                                                    }
+                                                } else {
+                                                    warn!("[Notify] No se encontró el grupo '{target_spec}'");
+                                                }
+                                            }
+                                            Err(e) => error!("[Notify] Error listando grupos: {e}"),
+                                        }
+                                    });
+                                }
                             }
                             if update.connection.as_deref() == Some("close") {
                                 let status = update.status_code;
