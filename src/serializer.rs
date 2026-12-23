@@ -132,7 +132,7 @@ pub struct MessageSerializer {
 
 impl Default for MessageSerializer {
     fn default() -> Self {
-        Self::new(Duration::from_secs(30))
+        Self::new(Duration::from_secs(120))
     }
 }
 

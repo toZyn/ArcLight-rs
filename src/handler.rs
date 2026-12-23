@@ -339,7 +339,13 @@ impl CommandHandler {
         let mut already_read = false;
         if quick.is_some() && !anti_private_on {
             already_read = true;
-            let _ = bot.read_message(&chat_id, &msg_id, Some(&raw.sender)).await;
+            let b_read = Arc::clone(&bot);
+            let c_read = chat_id.clone();
+            let m_read = msg_id.clone();
+            let s_read = raw.sender.clone();
+            tokio::spawn(async move {
+                let _ = b_read.read_message(&c_read, &m_read, Some(&s_read)).await;
+            });
         }
 
         let m = self.serializer.serialize(&bot, &self.config, raw).await;
@@ -398,7 +404,13 @@ impl CommandHandler {
         }
 
         if !already_read {
-            let _ = bot.read_message(&m.chat, &m.id, Some(&m.raw.sender)).await;
+            let b_read = Arc::clone(&bot);
+            let c_read = m.chat.clone();
+            let m_read = m.id.clone();
+            let s_read = m.raw.sender.clone();
+            tokio::spawn(async move {
+                let _ = b_read.read_message(&c_read, &m_read, Some(&s_read)).await;
+            });
         }
 
         let meta = cmd.meta();

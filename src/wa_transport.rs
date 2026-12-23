@@ -194,9 +194,18 @@ pub async fn run_live_session(
                 _ = flush_tick.tick() => {
                     if signal_dirty.swap(false, Ordering::Relaxed) {
                         let sock_s = Arc::clone(&sock);
-                        let auth_s = auth.clone();
+                        let state_path = auth.folder.join("signal-state.json");
                         tokio::spawn(async move {
-                            let _ = auth_s.save_signal_state(&sock_s.export_signal_state().await).await;
+                            let snapshot = sock_s.export_signal_state().await;
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let tmp = state_path.with_extension("json.tmp");
+                                if let Ok(bytes) = serde_json::to_vec(&snapshot)
+                                    && std::fs::write(&tmp, bytes).is_ok()
+                                {
+                                    let _ = std::fs::rename(&tmp, &state_path);
+                                }
+                            })
+                            .await;
                         });
                     }
                 }
