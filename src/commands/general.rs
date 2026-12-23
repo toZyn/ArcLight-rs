@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use chrono::Utc;
 use std::env;
 use std::time::Instant;
-use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::bot::{InteractiveButton, OutgoingMessage};
 use crate::db::DatabaseManager;
@@ -235,26 +234,31 @@ impl Command for PingCommand {
 
     async fn execute(&self, m: &SerializedMessage, ctx: &CommandContext) -> Result<()> {
         let start = Instant::now();
-        let _ = m.react("🕓").await;
-        let latency_ms = start.elapsed().as_millis();
+        let m_react = m.clone();
+        tokio::spawn(async move {
+            let _ = m_react.react("🕓").await;
+        });
 
         let stats = ctx.bot.stats();
         let uptime = utils::format_uptime(stats.uptime_ms);
 
-        let mut sys = System::new();
-        let pid = Pid::from_u32(std::process::id());
-        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-        let rss_mb = sys
-            .process(pid)
-            .map(|p| p.memory() as f64 / 1024.0 / 1024.0)
-            .unwrap_or(0.0);
+        let rss_mb = read_rss_mb();
+        let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
 
         let text = format!(
-            "> {} *Estado de {}*\n\n• *Latencia:* `{latency_ms}ms`\n• *Tiempo activo:* `{uptime}`\n• *RAM (RSS):* `{rss_mb:.2} MB`\n• *Motor:* `Rust nativo (sin Node.js)`",
+            "> {} *Estado de {}*\n\n• *Latencia:* `{latency_ms:.2}ms`\n• *Tiempo activo:* `{uptime}`\n• *RAM (RSS):* `{rss_mb:.2} MB`\n• *Motor:* `Rust nativo (sin Node.js)`",
             ctx.personality.emoji("🌳"),
             ctx.personality.name
         );
         m.reply_text(text).await?;
         Ok(())
     }
+}
+
+fn read_rss_mb() -> f64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map(|pages| (pages * 4096) as f64 / 1024.0 / 1024.0)
+        .unwrap_or(0.0)
 }
